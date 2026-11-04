@@ -86,6 +86,35 @@ export async function POST(req: NextRequest) {
     // =========================================================================
     const messagingEvents = entry.messaging || [];
     for (const messagingEvent of messagingEvents) {
+      // -----------------------------------------------------------------------
+      // Detect Page Admin / Merchant Manual Reply (is_echo: true)
+      // Automatic Human Takeover & In-Thread Shortcuts (#on / #off)
+      // -----------------------------------------------------------------------
+      if (messagingEvent.message?.is_echo) {
+        const recipientId = messagingEvent.recipient?.id; // Customer PSID
+        const adminText = (messagingEvent.message?.text || '').trim().toLowerCase();
+
+        if (channel && recipientId) {
+          if (adminText === '#on' || adminText === '#resume' || adminText === 'ai on' || adminText === 'বট অন') {
+            await query(
+              `UPDATE conversations SET ai_muted_until = NULL, updated_at = NOW() 
+               WHERE channel_id = $1 AND customer_id = $2;`,
+              [channel.id, String(recipientId)]
+            );
+            console.log(`[Admin Takeover] AI unmuted/resumed for customer ${recipientId}`);
+          } else {
+            // Any human reply from Page Inbox / Meta Business Suite -> Auto-Mute AI
+            await query(
+              `UPDATE conversations SET ai_muted_until = '9999-12-31 23:59:59+00', updated_at = NOW() 
+               WHERE channel_id = $1 AND customer_id = $2;`,
+              [channel.id, String(recipientId)]
+            );
+            console.log(`[Admin Takeover] Auto-muted AI for customer ${recipientId} because human admin replied`);
+          }
+        }
+        continue;
+      }
+
       if (messagingEvent.message && !messagingEvent.message.is_echo) {
         const senderId = messagingEvent.sender?.id;
         let messageText = messagingEvent.message?.text;

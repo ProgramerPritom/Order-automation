@@ -239,6 +239,21 @@ export async function processMerchantWhatsAppMessage(
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Instant Super Shortcut: Turn AI OFF / ON via WhatsApp (1-Word / Simple Commands)
+  // -------------------------------------------------------------------------
+  const isSimpleOff = /^(?:ai\s*off|off|stop|pause|বট\s*অফ|বট\s*বন্ধ|এআই\s*অফ|এআই\s*বন্ধ|বন্ধ|অফ|পজ)$/i.test(trimmedMsg);
+  const isSimpleOn = /^(?:ai\s*on|on|start|resume|বট\s*অন|বট\s*চালু|এআই\s*অন|এআই\s*চালু|চালু|অন|স্টার্ট)$/i.test(trimmedMsg);
+
+  if (isSimpleOff || isSimpleOn) {
+    const isEnable = isSimpleOn;
+    await toggleChannelAiSkill(tenantId, 'all', isEnable);
+    const statusText = isEnable
+      ? `🟢 *AI সেলস অটোমেশন চালু (ON) করা হয়েছে!*\n\nএখন থেকে ফেসবুক ও হোয়াটসঅ্যাপের সব মেসেজে এআই স্বয়ংক্রিয়ভাবে ক্যাটালগ দেখে রিপ্লাই দিবে ও কাস্টমারের অর্ডার রিসিভ করবে।`
+      : `🔴 *AI সেলস অটোমেশন সম্পূর্ণ বন্ধ (OFF) করা হয়েছে!*\n\nএখন এআই কোনো মেসেজের উত্তর দেবে না। আপনি নিশ্চিন্তে ফেসবুক বা ইনবক্স থেকে নিজে কাস্টমারদের সাথে কথা বলতে পারেন।\n\n💡 পুনরায় চালু করতে শুধু *on* বা *ai on* লিখে মেসেজ দিন।`;
+    return { isMerchant: true, replyText: statusText, merchantName, storeName, stats };
+  }
+
   // Action: Toggle AI Automation for Channels (e.g., "AI বট বন্ধ করো", "ফেসবুক বট চালু করো")
   const aiToggleMatch = trimmedMsg.match(/(?:ফেসবুক\s*বট|fb\s*bot|ফেসবুক\s*ai|ai|এআই|বট|bot)\s*(?:অটোমেশন)?\s*(চালু|অন|on|start|সক্রিয়|বন্ধ|অফ|off|stop|পজ|pause|নিষ্ক্রিয়)\s*(?:করো|করুন)?$/i) ||
                         trimmedMsg.match(/(চালু|অন|on|start|সক্রিয়|বন্ধ|অফ|off|stop|পজ|pause|নিষ্ক্রিয়)\s*(?:করো|করুন)?\s*(?:ফেসবুক\s*বট|fb\s*bot|ফেসবুক\s*ai|ai|এআই|বট|bot)/i);

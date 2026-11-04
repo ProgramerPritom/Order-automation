@@ -17,6 +17,7 @@ import {
   Clock,
   UserCheck,
   Trash2,
+  RefreshCw,
 } from 'lucide-react';
 
 interface ChatMessage {
@@ -48,6 +49,32 @@ export default function LiveInboxPage() {
   const [deleting, setDeleting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activePlatform, setActivePlatform] = useState<'all' | 'facebook' | 'instagram' | 'whatsapp'>('all');
+  const [syncing, setSyncing] = useState(false);
+
+  const handleSyncFacebook = async () => {
+    try {
+      setSyncing(true);
+      const token = getSessionToken();
+      const res = await fetch('/api/inbox/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        toast.success(data.message || 'ফেসবুক ইনবক্স সফলভাবে সিঙ্ক হয়েছে!');
+        await fetchInbox(activePlatform);
+      } else {
+        toast.error(data.error || 'সিঙ্ক করতে সমস্যা হয়েছে');
+      }
+    } catch (e) {
+      toast.error('সিঙ্ক করতে সমস্যা হয়েছে');
+    } finally {
+      setSyncing(false);
+    }
+  };
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Pagination states
@@ -335,12 +362,23 @@ export default function LiveInboxPage() {
                 : 'হোয়াটসঅ্যাপ চ্যাট'}{' '}
               ({loading ? '...' : conversations.length})
             </h3>
-            <button
-              onClick={() => fetchInbox(activePlatform)}
-              className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800"
-            >
-              রিফ্রেশ
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleSyncFacebook}
+                disabled={syncing}
+                title="ফেসবুক পেজ থেকে সব লাইভ কাস্টমার চ্যাট সিঙ্ক করুন"
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 transition-all shadow-sm disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{syncing ? 'সিঙ্ক হচ্ছে...' : 'ফেসবুক সিঙ্ক'}</span>
+              </button>
+              <button
+                onClick={() => fetchInbox(activePlatform)}
+                className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800"
+              >
+                রিফ্রেশ
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
