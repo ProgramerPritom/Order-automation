@@ -12,7 +12,7 @@ async function getAuthTenant(req: NextRequest) {
 }
 
 /**
- * POST /api/inbox/takeover - Toggle human takeover / mute AI for 24 hours
+ * POST /api/inbox/takeover - Toggle human takeover / mute AI indefinitely until manually re-enabled
  */
 export async function POST(req: NextRequest) {
   try {
@@ -35,10 +35,10 @@ export async function POST(req: NextRequest) {
     let params: any[] = [];
 
     if (action === 'takeover') {
-      // Mute AI for 24 hours
+      // Mute AI permanently (indefinitely) until merchant explicitly switches it back
       sql = `
         UPDATE conversations 
-        SET ai_muted_until = NOW() + INTERVAL '24 hours', updated_at = NOW()
+        SET ai_muted_until = '9999-12-31 23:59:59+00', updated_at = NOW()
         WHERE id = $1 AND tenant_id = $2
         RETURNING id, customer_name, ai_muted_until;
       `;

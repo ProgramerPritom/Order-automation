@@ -204,19 +204,24 @@ export async function executeOrderCreation(params: {
 
     const orderId = orderRes.rows[0].id;
 
-    if (lead.product_id) {
-      await client.query(
-        `INSERT INTO order_items (order_id, product_id, title, quantity, unit_price, total_price)
-         VALUES ($1, $2, $3, $4, $5, $6);`,
-        [orderId, lead.product_id, lead.product_title || 'Item', qty, unitPrice, subtotal]
-      );
+    const isUuid =
+      lead.product_id &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lead.product_id);
+    const validProductId = isUuid ? lead.product_id : null;
 
+    await client.query(
+      `INSERT INTO order_items (order_id, product_id, product_title, quantity, unit_price, total_price)
+       VALUES ($1, $2, $3, $4, $5, $6);`,
+      [orderId, validProductId, lead.product_title || 'Item', qty, unitPrice, subtotal]
+    );
+
+    if (validProductId) {
       // Decrement inventory stock atomically
       await client.query(
         `UPDATE products 
          SET stock = GREATEST(0, stock - $1), updated_at = NOW() 
          WHERE id = $2 AND tenant_id = $3;`,
-        [qty, lead.product_id, tenantId]
+        [qty, validProductId, tenantId]
       );
     }
 

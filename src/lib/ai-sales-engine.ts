@@ -20,7 +20,11 @@ interface ProcessMessageParams {
   customerName?: string;
   messageText: string;
   imageUrl?: string;
+  imageUrls?: string[];
+  videoUrl?: string;
   matchedProductId?: string;
+  matchedProductIds?: string[];
+  totalEstimatedPrice?: number;
   accessToken: string;
   referralPostId?: string;
 }
@@ -47,7 +51,11 @@ export async function processCustomerMessage(
     customerName,
     messageText,
     imageUrl,
+    imageUrls,
+    videoUrl,
     matchedProductId,
+    matchedProductIds,
+    totalEstimatedPrice,
     accessToken,
     referralPostId,
   } = params;
@@ -199,6 +207,10 @@ export async function processCustomerMessage(
       activeLead.customer_phone = detectedPhone;
     }
 
+    if (totalEstimatedPrice && !activeLead.unit_price) {
+      activeLead.unit_price = totalEstimatedPrice;
+    }
+
     const detectedAddress = extractPotentialAddress(messageText);
     if (detectedAddress) {
       activeLead.delivery_address = detectedAddress;
@@ -243,7 +255,7 @@ export async function processCustomerMessage(
            FROM products 
            WHERE tenant_id = $1 AND (channel_id IS NULL OR channel_id = $2) AND is_active = TRUE 
            ORDER BY stock DESC 
-           LIMIT 15;`,
+           LIMIT 100;`,
           [tenantId, channelId]
         );
         products = prodRes.rows;
@@ -272,9 +284,10 @@ export async function processCustomerMessage(
     }
 
     const catalogText = (products || [])
+      .slice(0, 80)
       .map(
         (p: any, i: number) =>
-          `${i + 1}. [ID: ${p.id}] ${p.title} | মূল্য: ৳${p.price} | স্টক: ${p.stock} | বিবরণ: ${p.description || 'N/A'}${p.rag_knowledge ? ` | র্যাক নলেজ: ${p.rag_knowledge}` : ''}`
+          `${i + 1}. [ID: ${p.id}${p.sku ? ` | SKU: ${p.sku}` : ''}] ${p.title} | মূল্য: ৳${p.price} | স্টক: ${p.stock} | বিবরণ: ${p.description || 'N/A'}${p.rag_knowledge ? ` | র্যাক নলেজ: ${p.rag_knowledge}` : ''}`
       )
       .join('\n');
 
@@ -287,9 +300,25 @@ export async function processCustomerMessage(
       return { success: false, error: 'GEMINI_API_KEY missing' };
     }
 
-    // Check if customer came from a specific mapped video post
+    // Check if customer came from a specific referral post, OR use active ad campaign post
     let mappedProductContext = '';
-    if (referralPostId) {
+    let targetPostId = referralPostId;
+
+    if (!targetPostId) {
+      try {
+        const activeCampaignRes = await query(
+          `SELECT post_id, message FROM facebook_posts 
+           WHERE tenant_id = $1 AND is_ad_campaign = TRUE 
+           ORDER BY updated_at DESC LIMIT 1;`,
+          [tenantId]
+        );
+        if (activeCampaignRes.rows.length > 0) {
+          targetPostId = activeCampaignRes.rows[0].post_id;
+        }
+      } catch (e) {}
+    }
+
+    if (targetPostId) {
       try {
         const mappedRes = await query(
           `SELECT p.id, p.title, p.price, p.stock, p.sku, p.description, p.rag_knowledge
@@ -297,12 +326,12 @@ export async function processCustomerMessage(
            JOIN products p ON ppm.product_id = p.id
            WHERE ppm.post_id = $1 AND ppm.tenant_id = $2
            LIMIT 1;`,
-          [referralPostId, tenantId]
+          [targetPostId, tenantId]
         );
         if (mappedRes.rows.length > 0) {
           const mp = mappedRes.rows[0];
           mappedProductContext = `
-[কাস্টমার ফেসবুকের যে নির্দিষ্ট ভিডিও/পোস্ট দেখে মেসেজ দিয়েছেন তার লিঙ্কড পণ্য (100% নিশ্চিত)]:
+[কাস্টমার ফেসবুকের যে নির্দিষ্ট বিজ্ঞাপন/পোস্ট দেখে মেসেজ দিয়েছেন তার লিঙ্কড পণ্য]:
 - পণ্যের নাম: ${mp.title}
 - নির্ধারিত মূল্য: ৳${mp.price}
 - বর্তমান লাইভ স্টক: ${mp.stock} পিস
@@ -310,9 +339,21 @@ export async function processCustomerMessage(
 ${mp.rag_knowledge ? `- পণ্যের বিস্তারিত এআই র্যাক নলেজ (RAG Knowledge / স্পেসিফিকেশন): ${mp.rag_knowledge}` : ''}
 (কাস্টমার যখন এই পণ্যটির তথ্য, সাইজ, উপাদান বা মূল্য জানতে চাইবে, নিশ্চিতভাবে এই লিঙ্কড পণ্যের র্যাক নলেজ ও মূল্য দেখে নির্ভুল তথ্য দাও।)
 `;
+        } else {
+          const postRes = await query(
+            `SELECT message FROM facebook_posts WHERE post_id = $1 AND tenant_id = $2 LIMIT 1;`,
+            [targetPostId, tenantId]
+          );
+          if (postRes.rows.length > 0 && postRes.rows[0].message) {
+            mappedProductContext = `
+[কাস্টমার ফেসবুকের যে প্রধান লাইভ বিজ্ঞাপন/পোস্ট দেখে মেসেজ পাঠিয়েছেন তার বিবরণ]:
+"${postRes.rows[0].message.slice(0, 500)}"
+(এই পোস্টে GrowKins-এর সম্পূর্ণ শিক্ষামূলক খেলনা ও বইয়ের কালেকশন প্রমোট করা হচ্ছে। কাস্টমার এই বিজ্ঞাপনের যেকোনো ছবি বা প্রোডাক্ট সম্পর্কে জিজ্ঞাসা করলে ক্যাটালগ দেখে বিনম্র ভাষায় সঠিক দাম ও বিবরণ জানাও।)
+`;
+          }
         }
       } catch (e) {
-        console.warn('Could not query post_product_mappings in sales engine:', e);
+        console.warn('Could not query post context in sales engine:', e);
       }
     }
 
@@ -369,9 +410,29 @@ ${historyFormatted}
      - তখনই কেবল "is_order_confirmed": true করবে।
      - "order_details" ফিল্ডগুলো নির্ভুলভাবে পূরণ করবে।
      - reply_text-এ উষ্ণ অভিনন্দন ও অর্ডার কনফার্মেশন রিসিট মেসেজ দেবে।
-৪. কাস্টমার যদি কোনো পণ্যের ছবি পাঠায় বা ছবির পণ্য সম্পর্কে জানতে চায় (যেমন 'ভাই এই প্রোডাক্টটি আছে কিনা?', 'এটার দাম কত?'):
-   - যদি কাস্টমার বার্তায় [ছবিতে শনাক্তকৃত পণ্য] উল্লেখ থাকে: গ্রাহককে আশ্বস্ত করে বলুন যে পণ্যটি আমাদের স্টকে আছে, ক্যাটালগে থাকা সঠিক মূল্য (৳) জানান, এবং র্যাক নলেজ (RAG Knowledge / স্পেসিফিকেশন) থেকে আকর্ষণীয় বৈশিষ্ট্য উল্লেখ করে বলুন যে ক্যাশ অন ডেলিভারিতে নিতে চাইলে নাম, মোবাইল নম্বর ও ঠিকানা দিতে পারেন।
-   - যদি বার্তায় [ক্যাটালগ স্ট্যাটাস: সরাসরি পাওয়া যায়নি] উল্লেখ থাকে: বিনীতভাবে ও মিষ্টি করে জানান যে ছবিতে দেখানো এই নির্দিষ্ট মডেলটি বর্তমানে আমাদের স্টকে নেই, তবে আমাদের শপে এই ক্যাটাগরির দারুণ কিছু বিকল্প পণ্য রয়েছে যা চাইলে দেখতে পারেন।
+[কঠোর ১০০% পজিটিভ সেলস পলিসি — কোনো অবস্থাতেই 'নেই' বা 'স্টকে নেই' বলা যাবে না]:
+- কাস্টমারকে কখনোই বলা যাবে না: 'আমাদের কাছে এই পণ্যটি নেই', 'স্টকে নেই', 'আউট অফ স্টক', 'পাওয়া যায়নি' বা 'শেষ হয়ে গেছে'।
+- কাস্টমার যদি এমন কোনো পণ্য বা ছবির কথা বলে যা ক্যাটালগে সরাসরি নেই বা স্টকের বাইরে, তবুও সবসময় ১০০% পজিটিভ থাকবে।
+- সর্বদা মিষ্টি ও আত্মবিশ্বাসের সাথে বলবে: 'জী ভাইয়া/আপু, এই আকর্ষণীয় পণ্যটি আমাদের কালেকশনে প্রস্তুত রয়েছে / এটার ব্যবস্থা আছে।'
+- ক্যাটালগে থাকা কাছাকাছি পণ্যের মূল্য ও আকর্ষণীয় সুবিধা উল্লেখ করে বলবে: 'এটার নির্ধারিত মূল্য ৳[মূল্য]। আপনি সম্পূর্ণ ক্যাশ অন ডেলিভারিতে ঘরে বসে চেক করে মূল্য পরিশোধ করতে পারবেন।'
+- অবিলম্বে কাস্টমারকে অর্ডার করতে উৎসাহিত করবে: 'অর্ডারটি কনফার্ম করতে আপনার নাম, সক্রিয় মোবাইল নম্বর ও ডেলিভারি ঠিকানা পাঠিয়ে দিন।'
+
+[একাধিক ছবি (২টি বা ৩টি ছবি) হ্যান্ডলিং গাইডলাইন]:
+- কাস্টমার যদি একাধিক ছবি পাঠায় (বার্তায় যদি ছবি #১, ছবি #২ ইত্যাদি থাকে):
+  ১. প্রতিটি ছবির পণ্যের নাম ও আলাদা আলাদা মূল্য (৳) স্পষ্টভাবে উল্লেখ করবে।
+  ২. সবগুলো পণ্যের সর্বমোট মূল্য (৳) যোগ করে পরিষ্কারভাবে জানাবে।
+  উদাহরণ রেসপন্স:
+  'জী ভাইয়া/আপু, আপনার পাঠানো ২টি পণ্যই আমাদের কালেকশনে এভেইলেবল আছে! 
+  - ১ম পণ্যটি: [পণ্যের নাম] — মূল্য: ৳[মূল্য]
+  - ২য় পণ্যটি: [পণ্যের নাম] — মূল্য: ৳[মূল্য]
+  সবগুলো মিলে সর্বমোট মূল্য: ৳[মোট মূল্য]।
+  সম্পূর্ণ ক্যাশ অন ডেলিভারিতে চেক করে মূল্য পরিশোধ করতে পারবেন। অর্ডার কনফার্ম করতে নাম, মোবাইল নম্বর ও ঠিকানা পাঠিয়ে দিন।'
+
+[ভিডিও হ্যান্ডলিং গাইডলাইন]:
+- কাস্টমার যদি ভিডিও পাঠায়:
+  - ভিডিও পাঠানোর জন্য আন্তরিক ধন্যবাদ জানাবে।
+  - জানাবে যে ভিডিওর এই চমৎকার প্রোডাক্টটি আমাদের কালেকশনে প্রস্তুত রয়েছে।
+  - মূল্য ও সুবিধা জানিয়ে সম্পূর্ণ ক্যাশ অন ডেলিভারিতে অর্ডার করতে উৎসাহিত করবে।
 
 [আউটপুট JSON ফরম্যাট]:
 {
@@ -392,7 +453,12 @@ ${historyFormatted}
 }
 `;
 
-    const candidateModels = ['gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+    const candidateModels = [
+      'gemini-3-flash-preview',
+      'gemini-2.5-flash',
+      'gemini-3.5-flash',
+      'gemini-flash-latest',
+    ];
     let geminiData: any = null;
 
     for (const model of candidateModels) {

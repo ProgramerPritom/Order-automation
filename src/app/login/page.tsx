@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Bot, ArrowRight, Lock, Phone, Mail, AlertCircle, Sparkles } from 'lucide-react';
-import { getSessionToken, saveSession } from '@/lib/session';
+import { getSessionToken, saveSession, clearSession } from '@/lib/session';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,11 +14,29 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Auto-redirect if already logged in
+  // Auto-redirect only if genuinely logged in and token is verified
   useEffect(() => {
+    // If the server redirected here via ?redirect=, it means session is missing/expired
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('redirect')) {
+      clearSession();
+      return;
+    }
+
     const existingToken = getSessionToken();
     if (existingToken) {
-      window.location.href = '/dashboard';
+      // Verify token first before redirecting to prevent infinite reload loop
+      fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${existingToken}` },
+      })
+        .then((res) => {
+          if (res.ok) {
+            window.location.href = '/dashboard';
+          } else {
+            clearSession();
+          }
+        })
+        .catch(() => clearSession());
     }
   }, []);
 
@@ -62,8 +80,8 @@ export default function LoginPage() {
   };
 
   const handleQuickDemoFill = () => {
-    setIdentifier('01700000000');
-    setPassword('PritomSecure2026!');
+    setIdentifier('01767026831');
+    setPassword('admin123');
   };
 
   return (

@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Bot, ArrowRight, Lock, Mail, Store, User, Phone, AlertCircle, Sparkles } from 'lucide-react';
-import { getSessionToken, saveSession } from '@/lib/session';
+import { getSessionToken, saveSession, clearSession } from '@/lib/session';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -17,11 +17,21 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Auto-redirect if already logged in
+  // Auto-redirect only if genuinely logged in and token is verified
   useEffect(() => {
     const existingToken = getSessionToken();
     if (existingToken) {
-      window.location.href = '/dashboard';
+      fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${existingToken}` },
+      })
+        .then((res) => {
+          if (res.ok) {
+            window.location.href = '/dashboard';
+          } else {
+            clearSession();
+          }
+        })
+        .catch(() => clearSession());
     }
   }, []);
 

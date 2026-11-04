@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
     // 2. Paginated posts query
     let postsSql = `
       SELECT p.id, p.post_id, p.message, p.media_url, p.permalink_url, p.comment_count, 
-             p.created_time, p.updated_at,
+             p.created_time, p.updated_at, COALESCE(p.is_ad_campaign, FALSE) as is_ad_campaign,
              c.channel_name, COALESCE(c.platform, 'facebook') as platform,
              CASE 
                WHEN pr.id IS NOT NULL THEN json_build_object(
@@ -108,7 +108,7 @@ export async function GET(req: NextRequest) {
       postsSql += ` AND (p.created_time, p.id) < ($${params.length - 1}, $${params.length})`;
     }
 
-    postsSql += ` GROUP BY p.id, c.channel_name, c.platform, pr.id, pr.title, pr.price, pr.stock, pr.image_url, pr.sku ORDER BY p.created_time DESC, p.id DESC LIMIT $${params.length + 1};`;
+    postsSql += ` GROUP BY p.id, p.is_ad_campaign, c.channel_name, c.platform, pr.id, pr.title, pr.price, pr.stock, pr.image_url, pr.sku ORDER BY p.created_time DESC, p.id DESC LIMIT $${params.length + 1};`;
     params.push(limit + 1);
 
     const res = await query(postsSql, params);
@@ -279,6 +279,28 @@ export async function POST(req: NextRequest) {
         success: true,
         message: `"${product.title}" সফলভাবে এই পোস্টের সাথে লিংক করা হয়েছে`,
         linkedProduct: product,
+      });
+    }
+
+    if (action === 'set_ad_campaign') {
+      const { postId } = body;
+      if (!postId) {
+        return NextResponse.json({ error: 'postId is required' }, { status: 400 });
+      }
+
+      // Clear previous ad campaign for tenant
+      await query(`UPDATE facebook_posts SET is_ad_campaign = FALSE WHERE tenant_id = $1;`, [auth.tenantId]);
+
+      // Set selected post as primary ad campaign
+      await query(
+        `UPDATE facebook_posts SET is_ad_campaign = TRUE, updated_at = NOW() WHERE tenant_id = $1 AND post_id = $2;`,
+        [auth.tenantId, postId]
+      );
+
+      return NextResponse.json({
+        success: true,
+        message: 'বিজ্ঞাপনের মূল পোস্টটি সফলভাবে সিলেক্ট করা হয়েছে',
+        activeCampaignPostId: postId,
       });
     }
 

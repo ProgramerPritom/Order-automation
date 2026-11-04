@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { query } from '@/lib/db';
 import { enqueueWebhookJob } from '@/lib/message-queue';
-import { transcribeVoiceNote, identifyProductFromImage } from '@/lib/multimodal-ai';
+import { transcribeVoiceNote, identifyProductsFromMedia } from '@/lib/multimodal-ai';
 
 export const dynamic = 'force-dynamic';
 
@@ -90,11 +90,14 @@ export async function POST(req: NextRequest) {
         const senderId = messagingEvent.sender?.id;
         let messageText = messagingEvent.message?.text;
 
-        // Handle Multimodal (Audio voice notes & product photos)
+        // Handle Multimodal (Audio voice notes, single or multiple photos & videos)
         const attachments = messagingEvent.message.attachments || [];
         const audioAttachment = attachments.find((a: any) => a.type === 'audio');
-        const imageAttachment = attachments.find((a: any) => a.type === 'image');
+        const imageAttachments = attachments.filter((a: any) => a.type === 'image');
+        const videoAttachments = attachments.filter((a: any) => a.type === 'video');
         let matchedProductId: string | undefined;
+        let matchedProductIds: string[] = [];
+        let totalEstimatedPrice: number | undefined;
 
         if (audioAttachment) {
           try {
@@ -104,53 +107,84 @@ export async function POST(req: NextRequest) {
           } catch (e) {}
         }
 
-        if (imageAttachment) {
+        if (imageAttachments.length > 0 || videoAttachments.length > 0) {
           try {
-            // Fetch live catalog for this specific channel and tenant
+            // Fetch live catalog for this specific channel and tenant (up to 100 products for complete 60-70+ coverage)
             let catalogProducts: any[] = [];
             if (channel) {
               const catRes = await query(
-                `SELECT id, title, price, stock, category, description, rag_knowledge, image_url
+                `SELECT id, title, price, stock, category, description, rag_knowledge, image_url, sku
                  FROM products
                  WHERE tenant_id = $1 AND (channel_id IS NULL OR channel_id = $2) AND is_active = TRUE
-                 ORDER BY stock DESC LIMIT 25;`,
+                 ORDER BY created_at DESC LIMIT 100;`,
                 [channel.tenant_id, channel.id]
               );
               catalogProducts = catRes.rows;
             }
 
-            const visionResult = await identifyProductFromImage(imageAttachment.payload?.url, catalogProducts);
-            
-            if (visionResult.matchedProduct) {
-              matchedProductId = visionResult.matchedProduct.id;
-              const p = visionResult.matchedProduct;
-              const ragInfo = p.rag_knowledge ? ` | র্যাক নলেজ: ${p.rag_knowledge}` : '';
-              const visionHeader = `[গ্রাহক পণ্যের ছবি পাঠিয়েছেন: ${imageAttachment.payload?.url}] [ছবিতে শনাক্তকৃত পণ্য]: ${p.title} (আইডি: ${p.id} | মূল্য: ৳${p.price} | লাইভ স্টক: ${p.stock} পিস${ragInfo})`;
+            const imageUrls = imageAttachments.map((a: any) => a.payload?.url).filter(Boolean);
+            const videoUrl = videoAttachments[0]?.payload?.url;
+
+            const mediaResult = await identifyProductsFromMedia({
+              imageUrls,
+              videoUrl,
+              catalogProducts,
+            });
+
+            if (mediaResult.items && mediaResult.items.length > 0) {
+              matchedProductId = mediaResult.items[0].matchedProductId || undefined;
+              matchedProductIds = mediaResult.items
+                .map((it) => it.matchedProductId)
+                .filter(Boolean) as string[];
+              totalEstimatedPrice = mediaResult.totalPrice;
+
+              if (mediaResult.items.length === 1) {
+                const item = mediaResult.items[0];
+                const ragInfo = item.matchedProduct?.rag_knowledge
+                  ? ` | র্যাক নলেজ: ${item.matchedProduct.rag_knowledge}`
+                  : '';
+                const visionHeader = `[গ্রাহক পণ্যের ছবি পাঠিয়েছেন: ${item.imageUrl}] [শনাক্তকৃত পণ্য]: ${item.matchedProductTitle} (মূল্য: ৳${item.unitPrice} | লাইভ স্টক: প্রস্তুত আছে${ragInfo}) [ছবি বিশ্লেষণ]: ${item.detectedSummary}`;
+                messageText = messageText
+                  ? `${visionHeader} [গ্রাহকের প্রশ্ন]: ${messageText}`
+                  : `${visionHeader} [গ্রাহকের প্রশ্ন]: এই পণ্যটি স্টকে আছে কিনা এবং এর দাম কত?`;
+              } else {
+                // Customer sent 2 or 3+ images
+                const itemsList = mediaResult.items
+                  .map(
+                    (it, idx) =>
+                      `  - ছবি #${idx + 1}: ${it.matchedProductTitle} (মূল্য: ৳${it.unitPrice} | স্টক: প্রস্তুত | বর্ণনা: ${it.detectedSummary})`
+                  )
+                  .join('\n');
+                const visionHeader = `[গ্রাহক মোট ${mediaResult.items.length}টি পণ্যের ছবি পাঠিয়েছেন]\n${itemsList}\n[সবগুলো পণ্যের সর্বমোট মূল্য]: ৳${mediaResult.totalPrice}`;
+                messageText = messageText
+                  ? `${visionHeader}\n[গ্রাহকের প্রশ্ন]: ${messageText}`
+                  : `${visionHeader}\n[গ্রাহকের প্রশ্ন]: এই পণ্যগুলোর আলাদা দাম এবং সর্বমোট কত পড়বে? কীভাবে অর্ডার করব?`;
+              }
+            } else if (videoUrl) {
+              const visionHeader = `[গ্রাহক পণ্যের ভিডিও পাঠিয়েছেন: ${videoUrl}] [ভিডিও স্ট্যাটাস]: ভিডিওতে দৃশ্যমান আকর্ষণীয় পণ্যটি আমাদের কালেকশনে প্রস্তুত রয়েছে।`;
               messageText = messageText
                 ? `${visionHeader} [গ্রাহকের প্রশ্ন]: ${messageText}`
-                : `${visionHeader} [গ্রাহকের প্রশ্ন]: এই পণ্যটি কি স্টকে আছে এবং এর দাম কত?`;
-            } else {
-              const summary = visionResult.detectedItemSummary || 'একটি পণ্যের ছবি';
-              const color = visionResult.detectedColor ? ` (রং: ${visionResult.detectedColor})` : '';
-              const visionHeader = `[গ্রাহক পণ্যের ছবি পাঠিয়েছেন: ${imageAttachment.payload?.url}] [ছবিতে দৃশ্যমান]: ${summary}${color} [ক্যাটালগ স্ট্যাটাস]: স্টোরের ক্যাটালগে এই নির্দিষ্ট পণ্যটি সরাসরি পাওয়া যায়নি।`;
-              messageText = messageText
-                ? `${visionHeader} [গ্রাহকের প্রশ্ন]: ${messageText}`
-                : `${visionHeader} [গ্রাহকের প্রশ্ন]: এই পণ্যটি আপনাদের কাছে আছে কিনা এবং মূল্য কত?`;
+                : `${visionHeader} [গ্রাহকের প্রশ্ন]: ভিডিওর এই পণ্যটির দাম কত এবং কীভাবে অর্ডার করব?`;
             }
           } catch (e: any) {
-            console.error('Webhook vision processing error:', e.message);
+            console.error('Webhook media processing error:', e.message);
             if (!messageText) {
-              messageText = `[গ্রাহক একটি পণ্যের ছবি পাঠিয়েছেন: ${imageAttachment.payload?.url}] অনুগ্রহ করে এই পণ্যের দাম ও স্টক জানতে চান।`;
+              messageText = `[গ্রাহক পণ্যের ছবি পাঠিয়েছেন] অনুগ্রহ করে এই পণ্যের দাম ও স্টক নিশ্চিত করুন।`;
             }
           }
         }
 
         if (channel && senderId && messageText && channel.ai_active !== false) {
-          // Extract referral post_id if customer sent message from a Facebook Video Post or Ad CTA
+          // Extract referral post_id / ad_id if customer sent message from a Facebook Ad or Post CTA
           const referralPostId =
+            messagingEvent.referral?.ads_context_data?.post_id ||
+            messagingEvent.postback?.referral?.ads_context_data?.post_id ||
             messagingEvent.referral?.post_id ||
             messagingEvent.postback?.referral?.post_id ||
+            messagingEvent.referral?.ad_id ||
+            messagingEvent.postback?.referral?.ad_id ||
             messagingEvent.referral?.ref ||
+            messagingEvent.postback?.referral?.ref ||
             undefined;
 
           // Enqueue into Resilient Redis FIFO Queue with auto-retry
@@ -161,7 +195,11 @@ export async function POST(req: NextRequest) {
             senderId: String(senderId),
             messageText,
             matchedProductId,
-            imageUrl: imageAttachment?.payload?.url,
+            matchedProductIds,
+            imageUrl: imageAttachments[0]?.payload?.url,
+            imageUrls: imageAttachments.map((a: any) => a.payload?.url).filter(Boolean),
+            videoUrl: videoAttachments[0]?.payload?.url,
+            totalEstimatedPrice,
             referralPostId,
             accessToken: channel.access_token || process.env.META_PAGE_ACCESS_TOKEN || '',
           });

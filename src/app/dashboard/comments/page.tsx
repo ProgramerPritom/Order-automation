@@ -69,6 +69,7 @@ interface PostItem {
   channel_name?: string;
   platform?: string;
   linked_product?: LinkedProduct | null;
+  is_ad_campaign?: boolean;
   comments: CommentItem[];
 }
 
@@ -204,6 +205,37 @@ export default function CommentsPage() {
       toast.error('প্রোডাক্ট লিংক করার সময় সমস্যা হয়েছে।');
     } finally {
       setMappingLoadingPostId(null);
+    }
+  };
+
+  const handleSetAdCampaign = async (postId: string) => {
+    try {
+      const token = getSessionToken();
+      const res = await fetch('/api/comments', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ action: 'set_ad_campaign', postId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setPosts((prev) =>
+          prev.map((p) => ({
+            ...p,
+            is_ad_campaign: p.post_id === postId,
+          }))
+        );
+        if (selectedPost) {
+          setSelectedPost((prev) => (prev ? { ...prev, is_ad_campaign: prev.post_id === postId } : null));
+        }
+        toast.success(data.message || 'বিজ্ঞাপন পোস্ট সফলভাবে সিলেক্ট করা হয়েছে!');
+      } else {
+        toast.error(data.error || 'বিজ্ঞাপন পোস্ট সেট করতে সমস্যা হয়েছে');
+      }
+    } catch (e) {
+      toast.error('বিজ্ঞাপন পোস্ট সেট করতে সমস্যা হয়েছে');
     }
   };
 
@@ -650,6 +682,14 @@ export default function CommentsPage() {
                       {post.message || 'পোস্টের ক্যাপশন নেই'}
                     </p>
                   </div>
+
+                  {/* Campaign Badge */}
+                  {post.is_ad_campaign && (
+                    <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-extrabold shadow-sm shadow-emerald-500/20">
+                      <Sparkles className="w-3 h-3 animate-spin" />
+                      <span>🎯 অ্যাক্টিভ বিজ্ঞাপন পোস্ট</span>
+                    </div>
+                  )}
 
                   {/* Linked Product Status Badge */}
                   {post.linked_product ? (
