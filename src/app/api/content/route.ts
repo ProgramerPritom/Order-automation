@@ -47,10 +47,10 @@ export async function GET(req: NextRequest) {
       ),
       query(
         `SELECT fp.id, fp.post_id AS fb_post_id, fp.message AS content, fp.media_url,
-                fp.permalink_url, fp.comment_count, fp.created_at, fp.updated_at
+                fp.permalink_url, fp.comment_count, fp.created_time AS created_at, fp.updated_at
          FROM facebook_posts fp
          WHERE fp.tenant_id = $1
-         ORDER BY fp.updated_at DESC, fp.created_at DESC
+         ORDER BY fp.updated_at DESC, fp.created_time DESC
          LIMIT 100;`,
         [auth.tenantId]
       ),

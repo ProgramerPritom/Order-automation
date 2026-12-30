@@ -134,7 +134,7 @@ export async function GET(req: NextRequest) {
         deliveredCount: parseInt(metricsRow.delivered_count || '0', 10),
         deliveredSales: Math.round(parseFloat(metricsRow.delivered_sales || '0')),
         deliveredProfit: Math.round(parseFloat(metricsRow.delivered_profit || '0')),
-        botCost: `৳০ - ৳৪০`,
+        botCost: '৳০',
       },
     });
   } catch (error: any) {

@@ -81,7 +81,7 @@ export default function OrdersPage() {
     deliveredCount: 0,
     deliveredSales: 0,
     deliveredProfit: 0,
-    botCost: '৳০ - ৳৪০',
+    botCost: '৳০',
   });
 
   // Modal states
@@ -421,7 +421,7 @@ export default function OrdersPage() {
         <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
           <span className="text-[11px] font-bold text-slate-400">ডেলিভারড বিক্রি</span>
           <div className="mt-2 text-2xl font-black text-emerald-600">
-            ৳ {metrics.deliveredSales || 3390}
+            ৳ {metrics.deliveredSales}
           </div>
         </div>
 
@@ -431,7 +431,7 @@ export default function OrdersPage() {
             <TrendingUp className="w-3 h-3 text-emerald-600" />
           </span>
           <div className="mt-2 text-2xl font-black text-emerald-700">
-            ৳ {metrics.deliveredProfit || 1240}
+            ৳ {metrics.deliveredProfit}
           </div>
         </div>
 
