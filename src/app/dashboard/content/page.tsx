@@ -87,6 +87,11 @@ export default function ContentStudioPage() {
   const [fbChannel, setFbChannel] = useState<FacebookChannelInfo | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalItems, setTotalItems] = useState(0);
+  const pageSize = 12;
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [publishingId, setPublishingId] = useState<string | null>(null);
@@ -128,31 +133,55 @@ export default function ContentStudioPage() {
     };
   }, []);
 
-  const fetchContent = useCallback(async (tab: FilterTab = activeTab) => {
-    setLoading(true);
-    setFetchError(null);
-    try {
-      const res = await fetch(`/api/content?filter=${tab}`, {
-        headers: authHeaders(),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = data?.error || 'কন্টেন্ট লোড করতে সমস্যা হয়েছে।';
+  // Debounce search query so typing searches across ALL posts on the server
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+      setCurrentPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const fetchContent = useCallback(
+    async (tab: FilterTab = activeTab, pageNum: number = currentPage, q: string = debouncedSearch) => {
+      setLoading(true);
+      setFetchError(null);
+      try {
+        const params = new URLSearchParams({
+          filter: tab,
+          page: String(pageNum),
+          limit: String(pageSize),
+        });
+        if (q) params.set('q', q);
+
+        const res = await fetch(`/api/content?${params.toString()}`, {
+          headers: authHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = data?.error || 'কন্টেন্ট লোড করতে সমস্যা হয়েছে।';
+          setFetchError(msg);
+          toast.error(msg);
+          return;
+        }
+        setItems(Array.isArray(data.items) ? data.items : []);
+        if (data.stats) setStats(data.stats);
+        if (data.pagination) {
+          setCurrentPage(data.pagination.page || pageNum);
+          setTotalPages(data.pagination.totalPages || 1);
+          setTotalItems(data.pagination.totalItems || 0);
+        }
+        setFbChannel(data.facebookChannel || null);
+      } catch (err: any) {
+        const msg = err?.message || 'নেটওয়ার্ক সমস্যার কারণে কন্টেন্ট লোড হয়নি।';
         setFetchError(msg);
         toast.error(msg);
-        return;
+      } finally {
+        setLoading(false);
       }
-      setItems(Array.isArray(data.items) ? data.items : []);
-      if (data.stats) setStats(data.stats);
-      setFbChannel(data.facebookChannel || null);
-    } catch (err: any) {
-      const msg = err?.message || 'নেটওয়ার্ক সমস্যার কারণে কন্টেন্ট লোড হয়নি।';
-      setFetchError(msg);
-      toast.error(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [activeTab, authHeaders]);
+    },
+    [activeTab, currentPage, debouncedSearch, authHeaders]
+  );
 
   const fetchProducts = useCallback(async () => {
     setProductsLoading(true);
@@ -180,8 +209,8 @@ export default function ContentStudioPage() {
   }, [authHeaders]);
 
   useEffect(() => {
-    fetchContent(activeTab);
-  }, [activeTab, fetchContent]);
+    fetchContent(activeTab, currentPage, debouncedSearch);
+  }, [activeTab, currentPage, debouncedSearch, fetchContent]);
 
   useEffect(() => {
     fetchProducts();
@@ -479,15 +508,7 @@ export default function ContentStudioPage() {
     }
   };
 
-  const filteredItems = items.filter((item) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      (item.title || '').toLowerCase().includes(q) ||
-      (item.content || '').toLowerCase().includes(q) ||
-      (item.product_title || '').toLowerCase().includes(q)
-    );
-  });
+  const filteredItems = items;
 
   const selectedProduct = products.find((p) => p.id === selectedProductId);
 
@@ -589,7 +610,10 @@ export default function ContentStudioPage() {
           ).map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                setCurrentPage(1);
+              }}
               className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
                 activeTab === tab.id
                   ? 'bg-white text-indigo-600 shadow-sm border border-slate-200'
@@ -607,7 +631,7 @@ export default function ContentStudioPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="কন্টেন্ট বা প্রোডাক্ট খুঁজুন..."
+            placeholder="বিবরণ বা #ট্যাগ দিয়ে খুঁজুন..."
             className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
           />
         </div>
@@ -838,6 +862,37 @@ export default function ContentStudioPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Pagination Bar */}
+      {!loading && totalPages > 1 && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+          <p className="text-xs font-semibold text-slate-500">
+            মোট <span className="text-slate-900 font-extrabold">{totalItems}</span>টি পোস্ট — পেজ{' '}
+            <span className="text-indigo-600 font-extrabold">{currentPage}</span> / {totalPages}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={currentPage <= 1 || loading}
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              ← পূর্ববর্তী
+            </button>
+            <span className="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">
+              {currentPage}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              disabled={currentPage >= totalPages || loading}
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              পরবর্তী →
+            </button>
+          </div>
         </div>
       )}
 

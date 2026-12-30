@@ -66,17 +66,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Fetch latest posts from Facebook Graph API (including live reaction counts)
-    const postsUrl = `https://graph.facebook.com/v19.0/${pageId}/posts?fields=id,message,story,created_time,full_picture,permalink_url,attachments{media_type,url,media},reactions.type(LIKE).summary(total_count).as(like),reactions.type(LOVE).summary(total_count).as(love),reactions.type(CARE).summary(total_count).as(care),reactions.type(HAHA).summary(total_count).as(haha),reactions.type(WOW).summary(total_count).as(wow),reactions.type(SAD).summary(total_count).as(sad),reactions.type(ANGRY).summary(total_count).as(angry)&limit=50&access_token=${pageToken}`;
-    const postsRes = await fetch(postsUrl);
-    const postsData = await postsRes.json();
+    // 2. Fetch ALL posts from Facebook Graph API via cursor pagination (up to 500 posts)
+    const allPosts: any[] = [];
+    let nextPostsUrl: string | null = `https://graph.facebook.com/v19.0/${pageId}/posts?fields=id,message,story,created_time,full_picture,permalink_url,attachments{media_type,url,media},reactions.type(LIKE).summary(total_count).as(like),reactions.type(LOVE).summary(total_count).as(love),reactions.type(CARE).summary(total_count).as(care),reactions.type(HAHA).summary(total_count).as(haha),reactions.type(WOW).summary(total_count).as(wow),reactions.type(SAD).summary(total_count).as(sad),reactions.type(ANGRY).summary(total_count).as(angry)&limit=50&access_token=${encodeURIComponent(pageToken)}`;
+    let firstPostsError: string | null = null;
+    let postPagesFetched = 0;
 
-    if (!postsRes.ok) {
-      const errMsg = postsData?.error?.message || 'মেটা গ্রাফ এপিআই কল ব্যর্থ হয়েছে';
-      console.warn('Facebook posts fetch error from Meta:', postsData);
+    while (nextPostsUrl && allPosts.length < 500 && postPagesFetched < 10) {
+      const postsRes: Response = await fetch(nextPostsUrl);
+      const postsData: any = await postsRes.json().catch(() => ({}));
+      if (!postsRes.ok) {
+        if (postPagesFetched === 0) {
+          firstPostsError = postsData?.error?.message || 'মেটা গ্রাফ এপিআই কল ব্যর্থ হয়েছে';
+          console.warn('Facebook posts fetch error from Meta:', postsData);
+        }
+        break;
+      }
+      if (Array.isArray(postsData.data)) {
+        allPosts.push(...postsData.data);
+      }
+      nextPostsUrl = postsData?.paging?.next || null;
+      postPagesFetched++;
+    }
+
+    if (firstPostsError) {
       return NextResponse.json(
         {
-          error: `ফেসবুক থেকে পোস্ট রিফ্রেশ করতে সমস্যা হয়েছে: ${errMsg}`,
+          error: `ফেসবুক থেকে পোস্ট রিফ্রেশ করতে সমস্যা হয়েছে: ${firstPostsError}`,
         },
         { status: 400 }
       );
@@ -113,18 +129,21 @@ export async function POST(req: NextRequest) {
       return false;
     };
 
-    const allPosts = postsData.data || [];
     const posts = allPosts.filter((p: any) => !isDayStoryOrEmptyPost(p));
 
-    // 3. Optional: fetch videos
-    let videos: any[] = [];
+    // 3. Optional: fetch ALL videos via cursor pagination (up to 300 videos)
+    const videos: any[] = [];
     try {
-      const videosUrl = `https://graph.facebook.com/v19.0/${pageId}/videos?fields=id,description,created_time,picture,permalink_url&limit=25&access_token=${pageToken}`;
-      const vRes = await fetch(videosUrl);
-      const vData = await vRes.json();
-      if (vData.data && Array.isArray(vData.data)) {
-        // Only keep videos that have descriptions
-        videos = vData.data.filter((v: any) => (v.description || '').trim().length > 0);
+      let nextVideosUrl: string | null = `https://graph.facebook.com/v19.0/${pageId}/videos?fields=id,description,created_time,picture,permalink_url&limit=50&access_token=${encodeURIComponent(pageToken)}`;
+      let videoPagesFetched = 0;
+      while (nextVideosUrl && videos.length < 300 && videoPagesFetched < 6) {
+        const vRes: Response = await fetch(nextVideosUrl);
+        const vData: any = await vRes.json().catch(() => ({}));
+        if (!vRes.ok || !Array.isArray(vData.data)) break;
+        const withDesc = vData.data.filter((v: any) => (v.description || '').trim().length > 0);
+        videos.push(...withDesc);
+        nextVideosUrl = vData?.paging?.next || null;
+        videoPagesFetched++;
       }
     } catch (e) {
       console.warn('Video fetch skipped:', e);

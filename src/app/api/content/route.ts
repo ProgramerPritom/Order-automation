@@ -31,6 +31,10 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const filter = (searchParams.get('filter') || 'all').toLowerCase();
+    const rawSearch = (searchParams.get('q') || '').trim().toLowerCase();
+    const normalizedSearch = rawSearch.replace(/^#+/, '');
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+    const limit = Math.min(48, Math.max(6, parseInt(searchParams.get('limit') || '12', 10) || 12));
 
     const [studioRes, fbRes, chRes] = await Promise.all([
       query(
@@ -42,7 +46,7 @@ export async function GET(req: NextRequest) {
          LEFT JOIN products p ON cp.product_id = p.id
          WHERE cp.tenant_id = $1
          ORDER BY cp.updated_at DESC, cp.created_at DESC
-         LIMIT 100;`,
+         LIMIT 1000;`,
         [auth.tenantId]
       ),
       query(
@@ -51,7 +55,7 @@ export async function GET(req: NextRequest) {
          FROM facebook_posts fp
          WHERE fp.tenant_id = $1
          ORDER BY fp.updated_at DESC, fp.created_time DESC
-         LIMIT 100;`,
+         LIMIT 1000;`,
         [auth.tenantId]
       ),
       query(
@@ -117,13 +121,28 @@ export async function GET(req: NextRequest) {
       (a, b) => new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime()
     );
 
-    const filtered = allItems.filter((item) => {
+    const byTab = allItems.filter((item) => {
       if (filter === 'draft') return item.status === 'draft' || item.status === 'failed';
       if (filter === 'published') return item.status === 'published';
       if (filter === 'ad') return item.post_type === 'ad';
       if (filter === 'facebook') return item.source === 'facebook_sync';
       return true;
     });
+
+    // Search across title, full description/caption, hashtags/tags, and linked product title
+    const matched = normalizedSearch
+      ? byTab.filter((item) => {
+          const tags = (item.content.match(/#[^\s#]+/g) || []).join(' ').toLowerCase();
+          const haystack = `${item.title || ''} ${item.content || ''} ${tags} ${item.product_title || ''}`.toLowerCase();
+          return haystack.includes(rawSearch) || haystack.includes(normalizedSearch);
+        })
+      : byTab;
+
+    const totalItems = matched.length;
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+    const safePage = Math.min(page, totalPages);
+    const startIdx = (safePage - 1) * limit;
+    const paginatedItems = matched.slice(startIdx, startIdx + limit);
 
     const stats = {
       total: allItems.length,
@@ -134,8 +153,15 @@ export async function GET(req: NextRequest) {
     };
 
     return NextResponse.json({
-      items: filtered,
+      items: paginatedItems,
       stats,
+      pagination: {
+        page: safePage,
+        limit,
+        totalItems,
+        totalPages,
+        hasMore: safePage < totalPages,
+      },
       facebookChannel: chRes.rows[0] || null,
     });
   } catch (error: any) {
