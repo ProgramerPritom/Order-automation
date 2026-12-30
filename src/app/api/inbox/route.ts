@@ -18,6 +18,7 @@ async function getAuthTenant(req: NextRequest) {
 }
 
 import { parsePaginationParams, decodeCursor, encodeCursor } from '@/lib/pagination';
+import { ensureConversationLeadColumns, normalizeLeadStage } from '@/lib/lead-labels';
 
 /**
  * GET /api/inbox - List active conversations with cursor-based pagination across FB, IG, WA
@@ -29,17 +30,45 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    await ensureConversationLeadColumns();
+
     const { searchParams } = new URL(req.url);
     const platform = searchParams.get('platform');
+    const leadStageParam = (searchParams.get('leadStage') || 'all').toLowerCase();
     const { cursor, limit } = parsePaginationParams(req.url, 15, 50);
     const decodedCursor = decodeCursor(cursor);
 
-    // 1. Total conversations count
+    // 0. Lead stage counts for this tenant
+    const leadStatsRes = await query(
+      `SELECT lead_stage, COUNT(*)::int AS cnt
+       FROM conversations
+       WHERE tenant_id = $1
+       GROUP BY lead_stage;`,
+      [auth.tenantId]
+    );
+    const leadStats = { all: 0, intake: 0, qualified: 0, follow_up: 0, converted: 0 };
+    for (const row of leadStatsRes.rows) {
+      const cnt = Number(row.cnt || 0);
+      leadStats.all += cnt;
+      if (row.lead_stage === 'intake') leadStats.intake = cnt;
+      if (row.lead_stage === 'qualified') leadStats.qualified = cnt;
+      if (row.lead_stage === 'follow_up') leadStats.follow_up = cnt;
+      if (row.lead_stage === 'converted') leadStats.converted = cnt;
+    }
+
+    // 1. Total conversations count (filtered)
     let countSql = `SELECT count(*) FROM conversations c JOIN channels ch ON c.channel_id = ch.id WHERE c.tenant_id = $1`;
     const countParams: any[] = [auth.tenantId];
+    let countIdx = 2;
     if (platform && platform !== 'all') {
-      countSql += ` AND ch.platform = $2`;
+      countSql += ` AND ch.platform = $${countIdx}`;
       countParams.push(platform);
+      countIdx++;
+    }
+    if (leadStageParam && leadStageParam !== 'all') {
+      countSql += ` AND c.lead_stage = $${countIdx}`;
+      countParams.push(normalizeLeadStage(leadStageParam));
+      countIdx++;
     }
     const countRes = await query(countSql, countParams);
     const totalCount = parseInt(countRes.rows[0].count, 10);
@@ -47,7 +76,7 @@ export async function GET(req: NextRequest) {
     // 2. Paginated query
     let sql = `
       SELECT c.id, c.customer_identifier, c.customer_name, c.customer_phone, 
-             c.ai_muted_until, c.updated_at,
+             c.ai_muted_until, c.updated_at, c.lead_stage, c.fb_labels,
              (c.ai_muted_until IS NOT NULL AND c.ai_muted_until > NOW()) as is_human_takeover_active,
              ch.platform as channel_platform, ch.channel_name,
              COALESCE(
@@ -71,6 +100,12 @@ export async function GET(req: NextRequest) {
     if (platform && platform !== 'all') {
       sql += ` AND ch.platform = $${paramIndex}`;
       params.push(platform);
+      paramIndex++;
+    }
+
+    if (leadStageParam && leadStageParam !== 'all') {
+      sql += ` AND c.lead_stage = $${paramIndex}`;
+      params.push(normalizeLeadStage(leadStageParam));
       paramIndex++;
     }
 
@@ -103,6 +138,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       conversations,
+      leadStats,
       pagination: {
         nextCursor,
         hasMore,
@@ -151,77 +187,144 @@ export async function POST(req: NextRequest) {
     }
 
     const conv = convRes.rows[0];
+    const cleanText = messageText.trim();
 
-    // 2. Insert message into PostgreSQL
+    // 2. Dispatch to WhatsApp (Baileys Web or Cloud API) / Meta Messenger / Instagram FIRST
+    //    Only persist to DB if delivery actually succeeds, so failed messages never appear in chat history.
+    if (conv.channel_platform === 'whatsapp') {
+      const rawTarget = (conv.customer_phone || conv.customer_identifier || '').replace(/\D/g, '');
+      if (!rawTarget) {
+        return NextResponse.json(
+          { error: 'WhatsApp recipient phone number missing' },
+          { status: 400 }
+        );
+      }
+
+      let dispatched = false;
+      let dispatchError: string | null = null;
+
+      try {
+        const wa = getWhatsAppService();
+        if (wa && (wa.status === 'connected' || (wa as any).sock)) {
+          const targetJid = `${rawTarget}@s.whatsapp.net`;
+          await (wa as any).sock?.sendMessage(targetJid, { text: cleanText });
+          dispatched = true;
+          console.log(`📤 [Inbox Live Reply] Dispatched via Baileys WhatsApp to: +${rawTarget}`);
+        }
+      } catch (err: any) {
+        dispatchError = err.message || 'WhatsApp Web send failed';
+        console.warn('Live WhatsApp Baileys dispatch error:', dispatchError);
+      }
+
+      if (!dispatched) {
+        const accessToken =
+          conv.access_token ||
+          process.env.META_ACCESS_TOKEN ||
+          process.env.META_PAGE_ACCESS_TOKEN;
+        const phoneNumberId = conv.channel_identifier || process.env.WHATSAPP_PHONE_NUMBER_ID;
+
+        if (!accessToken || accessToken === 'mock_token' || !phoneNumberId) {
+          return NextResponse.json(
+            { error: dispatchError || 'WhatsApp channel is not connected or access token is missing' },
+            { status: 502 }
+          );
+        }
+
+        try {
+          const waRes = await fetch(`https://graph.facebook.com/v19.0/${phoneNumberId}/messages`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: rawTarget,
+              type: 'text',
+              text: { body: cleanText },
+            }),
+          });
+          const waData = await waRes.json().catch(() => ({}));
+          if (!waRes.ok) {
+            return NextResponse.json(
+              { error: waData?.error?.message || `WhatsApp Cloud API error (${waRes.status})` },
+              { status: 502 }
+            );
+          }
+          dispatched = true;
+        } catch (err: any) {
+          return NextResponse.json(
+            { error: err.message || 'Failed to reach WhatsApp Cloud API' },
+            { status: 502 }
+          );
+        }
+      }
+    } else {
+      // Facebook Messenger & Instagram Direct via /me/messages
+      const accessToken =
+        conv.access_token ||
+        process.env.META_ACCESS_TOKEN ||
+        process.env.META_PAGE_ACCESS_TOKEN;
+
+      if (!accessToken || accessToken === 'mock_token') {
+        return NextResponse.json(
+          { error: 'Channel access token is missing or invalid' },
+          { status: 502 }
+        );
+      }
+
+      try {
+        const fbRes = await fetch(
+          `https://graph.facebook.com/v19.0/me/messages?access_token=${encodeURIComponent(accessToken)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              recipient: { id: conv.customer_identifier },
+              message: { text: cleanText },
+            }),
+          }
+        );
+        const fbData = await fbRes.json().catch(() => ({}));
+        if (!fbRes.ok) {
+          console.error('Meta Graph API send failed:', fbData);
+          return NextResponse.json(
+            { error: fbData?.error?.message || `Meta Graph API error (${fbRes.status})` },
+            { status: 502 }
+          );
+        }
+      } catch (err: any) {
+        console.error('Meta Graph API network error:', err.message);
+        return NextResponse.json(
+          { error: err.message || 'Failed to reach Meta Graph API' },
+          { status: 502 }
+        );
+      }
+    }
+
+    // 3. Persist message into PostgreSQL ONLY after successful delivery
     const msgRes = await query(
       `INSERT INTO messages (conversation_id, sender_type, content, created_at)
        VALUES ($1, 'human_agent', $2, NOW())
        RETURNING id, sender_type, content, created_at;`,
-      [conversationId, messageText.trim()]
+      [conversationId, cleanText]
     );
 
     // Update conversation timestamp
     await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1;`, [conversationId]);
 
-    // 3. Update Redis working memory so AI knows what human agent said
-    const historyCacheKey = `conv_history:${conversationId}`;
-    let cachedHistory = await saasRedis.get<any[]>(historyCacheKey);
-    if (!cachedHistory || !Array.isArray(cachedHistory)) {
-      cachedHistory = [];
-    }
-    cachedHistory.push({ sender_type: 'human_agent', content: messageText.trim() });
-    await saasRedis.set(historyCacheKey, cachedHistory.slice(-8), { ex: 86400 });
-
-    // 4. Dispatch to WhatsApp (Baileys Web or Cloud API) / Meta Messenger / Instagram
-    if (conv.channel_platform === 'whatsapp') {
-      try {
-        const wa = getWhatsAppService();
-        const rawTarget = (conv.customer_phone || conv.customer_identifier || '').replace(/\D/g, '');
-        if (wa && (wa.status === 'connected' || (wa as any).sock) && rawTarget) {
-          const targetJid = `${rawTarget}@s.whatsapp.net`;
-          await (wa as any).sock?.sendMessage(targetJid, { text: messageText.trim() });
-          console.log(`📤 [Inbox Live Reply] Dispatched via Baileys WhatsApp to: +${rawTarget}`);
-        } else {
-          // Fallback to WhatsApp Cloud API if access token configured
-          const accessToken = conv.access_token || process.env.META_PAGE_ACCESS_TOKEN;
-          const phoneNumberId = conv.channel_identifier || process.env.WHATSAPP_PHONE_NUMBER_ID;
-          if (accessToken && accessToken !== 'mock_token' && phoneNumberId && rawTarget) {
-            await fetch(`https://graph.facebook.com/v19.0/${phoneNumberId}/messages`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${accessToken}`,
-              },
-              body: JSON.stringify({
-                messaging_product: 'whatsapp',
-                recipient_type: 'individual',
-                to: rawTarget,
-                type: 'text',
-                text: { body: messageText.trim() },
-              }),
-            });
-          }
-        }
-      } catch (err: any) {
-        console.warn('Live WhatsApp inbox message dispatch warning:', err.message);
+    // 4. Best-effort Redis working memory update (never fail the request if Redis is unavailable)
+    try {
+      const historyCacheKey = `conv_history:${conversationId}`;
+      let cachedHistory = await saasRedis.get<any[]>(historyCacheKey);
+      if (!cachedHistory || !Array.isArray(cachedHistory)) {
+        cachedHistory = [];
       }
-    } else {
-      // Facebook Messenger & Instagram Direct via /me/messages
-      const accessToken = conv.access_token || process.env.META_PAGE_ACCESS_TOKEN;
-      if (accessToken && accessToken !== 'mock_token') {
-        try {
-          await fetch(`https://graph.facebook.com/v19.0/me/messages?access_token=${accessToken}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              recipient: { id: conv.customer_identifier },
-              message: { text: messageText.trim() },
-            }),
-          });
-        } catch (err: any) {
-          console.warn('Live inbox message dispatch warning:', err.message);
-        }
-      }
+      cachedHistory.push({ sender_type: 'human_agent', content: cleanText });
+      await saasRedis.set(historyCacheKey, cachedHistory.slice(-8), { ex: 86400 });
+    } catch (redisErr: any) {
+      console.warn('[Inbox POST] Redis cache update skipped:', redisErr.message);
     }
 
     return NextResponse.json({
@@ -255,8 +358,12 @@ export async function DELETE(req: NextRequest) {
     await query(`DELETE FROM messages WHERE conversation_id = $1;`, [conversationId]);
     await query(`DELETE FROM conversations WHERE id = $1 AND tenant_id = $2;`, [conversationId, auth.tenantId]);
 
-    // Clear redis history cache
-    await saasRedis.del(`conv_history:${conversationId}`);
+    // Clear redis history cache (best-effort)
+    try {
+      await saasRedis.del(`conv_history:${conversationId}`);
+    } catch (redisErr: any) {
+      console.warn('[Inbox DELETE] Redis cache clear skipped:', redisErr.message);
+    }
 
     return NextResponse.json({ success: true, message: 'চ্যাট সফলভাবে মুছে ফেলা হয়েছে' });
   } catch (error: any) {

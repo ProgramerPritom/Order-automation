@@ -10,6 +10,11 @@ import {
   executeOrderCreation,
   CustomerLead,
 } from './agent-skills/sales-agent';
+import {
+  ensureLearningTables,
+  selectRelevantSkillsForMessage,
+  buildLearnedContextBlock,
+} from './inbox-learning';
 
 interface ProcessMessageParams {
   tenantId: string;
@@ -357,10 +362,31 @@ ${mp.rag_knowledge ? `- পণ্যের বিস্তারিত এআই
       }
     }
 
+    // Load merchant's approved learned skills & communication style (best-effort)
+    let learnedContextBlock = '';
+    try {
+      await ensureLearningTables();
+      const [skillsRes, styleRes] = await Promise.all([
+        query(
+          `SELECT * FROM ai_learned_skills WHERE tenant_id = $1 AND is_approved = TRUE ORDER BY confidence_score DESC LIMIT 20;`,
+          [tenantId]
+        ),
+        query(
+          `SELECT * FROM ai_style_profiles WHERE tenant_id = $1 LIMIT 1;`,
+          [tenantId]
+        ),
+      ]);
+      const relevantSkills = selectRelevantSkillsForMessage(skillsRes.rows, messageText, 3);
+      learnedContextBlock = buildLearnedContextBlock(styleRes.rows[0] || null, relevantSkills);
+    } catch (learnErr: any) {
+      console.warn('Could not load learned skills context:', learnErr.message);
+    }
+
     const systemPrompt = `
 [Role & Identity]:
 You are an expert consultative sales advisor and agentic bot for "${shop.name}" in Bangladesh.
 Your mission: Guide customer politely, consult on their questions using RAG product knowledge, and progressively collect missing order info to close sales without losing leads.
+${learnedContextBlock ? `\n${learnedContextBlock}\n` : ''}
 
 [Store Policies & Delivery]:
 - শপের নাম: ${shop.name}

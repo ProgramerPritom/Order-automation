@@ -26,6 +26,7 @@ import {
   PanelLeftOpen,
   Settings,
   Film,
+  PenSquare,
   ShieldAlert,
   CreditCard,
   AlertTriangle,
@@ -205,6 +206,11 @@ export default function DashboardLayout({
       name: 'পোস্ট ও ভিডিও (Feed)',
       href: '/dashboard/comments',
       icon: <Film className="w-5 h-5 text-sky-400" />,
+    },
+    {
+      name: 'কন্টেন্ট স্টুডিও',
+      href: '/dashboard/content',
+      icon: <PenSquare className="w-5 h-5 text-violet-400" />,
     },
     {
       name: 'রিঅ্যাক্ট ও বট শিল্ড',

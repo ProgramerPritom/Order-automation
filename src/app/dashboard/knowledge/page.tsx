@@ -21,6 +21,7 @@ import {
   saveShopKnowledge,
   updateKnowledgeField,
 } from '@/lib/store/slices/shopSlice';
+import LearnedSkillsPanel from '@/components/dashboard/LearnedSkillsPanel';
 
 export default function ShopKnowledgePage() {
   const dispatch = useAppDispatch();
@@ -339,6 +340,9 @@ export default function ShopKnowledgePage() {
         </div>
 
       </form>
+
+      {/* Section 5: Auto-Learned Skills & Style Profile from Past Inbox */}
+      <LearnedSkillsPanel />
 
     </div>
   );

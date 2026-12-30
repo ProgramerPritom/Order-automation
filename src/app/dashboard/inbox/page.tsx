@@ -27,6 +27,13 @@ interface ChatMessage {
   created_at: string;
 }
 
+interface MetaLabel {
+  id: string;
+  name: string;
+}
+
+type LeadStage = 'none' | 'intake' | 'qualified' | 'follow_up' | 'converted';
+
 interface Conversation {
   id: string;
   customer_name: string;
@@ -35,9 +42,19 @@ interface Conversation {
   channel_name: string;
   last_message: string;
   is_human_takeover_active: boolean;
+  lead_stage: LeadStage;
+  fb_labels: MetaLabel[];
   time: string;
   messages: ChatMessage[];
 }
+
+const LEAD_STAGE_META: Record<LeadStage, { label: string; badgeClass: string }> = {
+  none: { label: 'Unlabeled', badgeClass: 'bg-slate-100 text-slate-600' },
+  intake: { label: 'Intake', badgeClass: 'bg-sky-100 text-sky-700' },
+  qualified: { label: 'Qualified', badgeClass: 'bg-emerald-100 text-emerald-700' },
+  follow_up: { label: 'Follow Up', badgeClass: 'bg-amber-100 text-amber-800' },
+  converted: { label: 'Converted', badgeClass: 'bg-violet-100 text-violet-700' },
+};
 
 export default function LiveInboxPage() {
   const { confirm } = useConfirm();
@@ -49,6 +66,9 @@ export default function LiveInboxPage() {
   const [deleting, setDeleting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activePlatform, setActivePlatform] = useState<'all' | 'facebook' | 'instagram' | 'whatsapp'>('all');
+  const [activeLeadStage, setActiveLeadStage] = useState<'all' | LeadStage>('all');
+  const [leadStats, setLeadStats] = useState({ all: 0, intake: 0, qualified: 0, follow_up: 0, converted: 0 });
+  const [updatingStage, setUpdatingStage] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
   const handleSyncFacebook = async () => {
@@ -65,7 +85,10 @@ export default function LiveInboxPage() {
       const data = await res.json();
       if (res.ok && data.success) {
         toast.success(data.message || 'ফেসবুক ইনবক্স সফলভাবে সিঙ্ক হয়েছে!');
-        await fetchInbox(activePlatform);
+        if (data.labelsWarning) {
+          toast.info(`লেবেল নোট: ${data.labelsWarning}`);
+        }
+        await fetchInbox(activePlatform, null, 1, activeLeadStage);
       } else {
         toast.error(data.error || 'সিঙ্ক করতে সমস্যা হয়েছে');
       }
@@ -93,20 +116,29 @@ export default function LiveInboxPage() {
   useEffect(() => {
     setCurrentPage(1);
     setCursorStack([null]);
-    fetchInbox(activePlatform, null, 1);
-  }, [activePlatform]);
+    fetchInbox(activePlatform, null, 1, activeLeadStage);
+  }, [activePlatform, activeLeadStage]);
 
-  const fetchInbox = async (platform = activePlatform, cursorParam?: string | null, targetPage: number = 1) => {
+  const fetchInbox = async (
+    platform = activePlatform,
+    cursorParam?: string | null,
+    targetPage: number = 1,
+    leadStage: 'all' | LeadStage = activeLeadStage
+  ) => {
     setLoading(true);
     try {
       const token = getSessionToken();
       let url = platform === 'all' ? `/api/inbox?limit=${pageSize}` : `/api/inbox?platform=${platform}&limit=${pageSize}`;
+      if (leadStage && leadStage !== 'all') url += `&leadStage=${encodeURIComponent(leadStage)}`;
       if (cursorParam) url += `&cursor=${encodeURIComponent(cursorParam)}`;
 
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
+      if (data.leadStats) {
+        setLeadStats(data.leadStats);
+      }
       if (data.conversations && Array.isArray(data.conversations)) {
         const mapped = data.conversations.map((c: any) => {
           const msgs: ChatMessage[] = c.messages || [];
@@ -119,6 +151,8 @@ export default function LiveInboxPage() {
             channel_name: c.channel_name || 'Social Channel',
             last_message: lastMsg,
             is_human_takeover_active: !!c.is_human_takeover_active,
+            lead_stage: (c.lead_stage || 'none') as LeadStage,
+            fb_labels: Array.isArray(c.fb_labels) ? c.fb_labels : [],
             time: new Date(c.updated_at || Date.now()).toLocaleTimeString('bn-BD', {
               hour: '2-digit',
               minute: '2-digit',
@@ -160,6 +194,39 @@ export default function LiveInboxPage() {
     const prevCursor = cursorStack[currentPage - 2] || null;
     setCursorStack((prev) => prev.slice(0, currentPage - 1));
     fetchInbox(activePlatform, prevCursor, currentPage - 1);
+  };
+
+  const handleLeadStageChange = async (conv: Conversation, nextStage: LeadStage) => {
+    setUpdatingStage(true);
+    try {
+      const token = getSessionToken();
+      const res = await fetch('/api/inbox/lead-stage', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          conversationId: conv.id,
+          leadStage: nextStage,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data?.error || 'লিড স্টেজ পরিবর্তন করতে সমস্যা হয়েছে।');
+        return;
+      }
+      setConversations((prev) =>
+        prev.map((c) => (c.id === conv.id ? { ...c, lead_stage: nextStage } : c))
+      );
+      setSelectedConv((prev) => (prev && prev.id === conv.id ? { ...prev, lead_stage: nextStage } : prev));
+      toast.success(`লিড স্টেজ "${LEAD_STAGE_META[nextStage].label}" করা হয়েছে!`);
+      await fetchInbox(activePlatform, null, 1, activeLeadStage);
+    } catch (err: any) {
+      toast.error(err?.message || 'লিড স্টেজ আপডেট ব্যর্থ হয়েছে।');
+    } finally {
+      setUpdatingStage(false);
+    }
   };
 
   const toggleTakeover = async (conv: Conversation) => {
@@ -234,29 +301,58 @@ export default function LiveInboxPage() {
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedConv || !replyText.trim()) return;
+    if (!selectedConv || !replyText.trim() || sending) return;
 
     const textToSend = replyText.trim();
-    setReplyText('');
-    setSending(true);
+    const targetConvId = selectedConv.id;
+    const prevLastMessage = selectedConv.last_message;
+    const tempId = `temp_${Date.now()}`;
 
     const tempMessage: ChatMessage = {
-      id: `temp_${Date.now()}`,
+      id: tempId,
       sender_type: 'human_agent',
       content: textToSend,
       created_at: new Date().toISOString(),
     };
 
-    // Optimistic append
-    const updatedMessages = [...(selectedConv.messages || []), tempMessage];
-    setSelectedConv({
-      ...selectedConv,
-      last_message: textToSend,
-      messages: updatedMessages,
-    });
+    const rollbackOptimistic = () => {
+      setSelectedConv((prev) =>
+        prev && prev.id === targetConvId
+          ? {
+              ...prev,
+              last_message: prevLastMessage,
+              messages: (prev.messages || []).filter((m) => m.id !== tempId),
+            }
+          : prev
+      );
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === targetConvId
+            ? {
+                ...c,
+                last_message: prevLastMessage,
+                messages: (c.messages || []).filter((m) => m.id !== tempId),
+              }
+            : c
+        )
+      );
+      setReplyText(textToSend);
+    };
+
+    setReplyText('');
+    setSending(true);
+
+    // Optimistic append (rolled back immediately if the API fails)
+    setSelectedConv((prev) =>
+      prev && prev.id === targetConvId
+        ? { ...prev, last_message: textToSend, messages: [...(prev.messages || []), tempMessage] }
+        : prev
+    );
     setConversations((prev) =>
       prev.map((c) =>
-        c.id === selectedConv.id ? { ...c, last_message: textToSend, messages: updatedMessages } : c
+        c.id === targetConvId
+          ? { ...c, last_message: textToSend, messages: [...(c.messages || []), tempMessage] }
+          : c
       )
     );
 
@@ -269,16 +365,41 @@ export default function LiveInboxPage() {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          conversationId: selectedConv.id,
+          conversationId: targetConvId,
           messageText: textToSend,
         }),
       });
-      if (!res.ok) {
-        toast.error('মেসেজ পাঠাতে সমস্যা হয়েছে');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        rollbackOptimistic();
+        toast.error(data?.error || 'মেসেজ পাঠাতে সমস্যা হয়েছে');
+        return;
       }
-    } catch (err) {
+
+      if (data.message) {
+        setSelectedConv((prev) =>
+          prev && prev.id === targetConvId
+            ? {
+                ...prev,
+                messages: (prev.messages || []).map((m) => (m.id === tempId ? data.message : m)),
+              }
+            : prev
+        );
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetConvId
+              ? {
+                  ...c,
+                  messages: (c.messages || []).map((m) => (m.id === tempId ? data.message : m)),
+                }
+              : c
+          )
+        );
+      }
+    } catch (err: any) {
       console.error('Failed to send live message:', err);
-      toast.error('মেসেজ পাঠাতে সমস্যা হয়েছে');
+      rollbackOptimistic();
+      toast.error(err?.message || 'মেসেজ পাঠাতে সমস্যা হয়েছে');
     } finally {
       setSending(false);
     }
@@ -381,6 +502,31 @@ export default function LiveInboxPage() {
             </div>
           </div>
 
+          {/* Lead Stage Filter Pills (Synced from Meta Business Suite) */}
+          <div className="px-3 py-2 border-b border-slate-100 bg-white flex flex-wrap gap-1.5 shrink-0">
+            {(
+              [
+                { id: 'all', label: `সব (${leadStats.all})` },
+                { id: 'qualified', label: `Qualified (${leadStats.qualified})` },
+                { id: 'follow_up', label: `Follow Up (${leadStats.follow_up})` },
+                { id: 'intake', label: `Intake (${leadStats.intake})` },
+                { id: 'converted', label: `Converted (${leadStats.converted})` },
+              ] as { id: 'all' | LeadStage; label: string }[]
+            ).map((stageTab) => (
+              <button
+                key={stageTab.id}
+                onClick={() => setActiveLeadStage(stageTab.id)}
+                className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all border ${
+                  activeLeadStage === stageTab.id
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {stageTab.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
             {loading && (
               <div className="p-4 space-y-3">
@@ -410,6 +556,24 @@ export default function LiveInboxPage() {
                       <span className="text-[10px] text-slate-400">{conv.time}</span>
                     </div>
                     <p className="text-xs text-slate-600 line-clamp-1 mb-2">{conv.last_message}</p>
+
+                    {(conv.lead_stage !== 'none' || (conv.fb_labels && conv.fb_labels.length > 0)) && (
+                      <div className="flex flex-wrap gap-1 mb-2">
+                        {conv.lead_stage !== 'none' && (
+                          <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${LEAD_STAGE_META[conv.lead_stage]?.badgeClass || 'bg-slate-100 text-slate-600'}`}>
+                            {LEAD_STAGE_META[conv.lead_stage]?.label}
+                          </span>
+                        )}
+                        {(conv.fb_labels || []).slice(0, 2).map((lbl) => (
+                          <span
+                            key={lbl.id || lbl.name}
+                            className="px-1.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[9px] font-bold"
+                          >
+                            {lbl.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between text-[10px]">
                       <span
@@ -481,6 +645,21 @@ export default function LiveInboxPage() {
               </div>
 
               <div className="flex items-center gap-2">
+                {/* Lead Stage Selector */}
+                <select
+                  value={selectedConv.lead_stage || 'none'}
+                  disabled={updatingStage}
+                  onChange={(e) => handleLeadStageChange(selectedConv, e.target.value as LeadStage)}
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-700 disabled:opacity-60"
+                  title="লিড স্টেজ পরিবর্তন করুন"
+                >
+                  <option value="none">Stage: None</option>
+                  <option value="intake">Intake</option>
+                  <option value="qualified">Qualified</option>
+                  <option value="follow_up">Follow Up</option>
+                  <option value="converted">Converted</option>
+                </select>
+
                 {/* Delete Conversation Button */}
                 <button
                   onClick={() => handleDeleteConversation(selectedConv.id)}
