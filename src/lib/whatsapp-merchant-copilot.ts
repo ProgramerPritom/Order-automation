@@ -61,26 +61,13 @@ export async function processMerchantWhatsAppMessage(
     [normalizedPhone]
   );
 
-  // If sender is NOT a registered merchant
-  let merchant = merchantRes.rows[0];
+  // If sender is NOT a registered merchant, strictly reject (never fall back to another tenant)
+  const merchant = merchantRes.rows[0];
   if (!merchant) {
-    // If no merchant matched by phone, fallback to default active tenant for demo/testing
-    const fallbackTenant = await query(
-      `SELECT t.id as tenant_id, t.name as store_name, u.name as user_name,
-              t.delivery_inside_dhaka, t.delivery_outside_dhaka
-       FROM tenants t 
-       JOIN users u ON u.tenant_id = t.id 
-       ORDER BY t.created_at ASC LIMIT 1;`
-    );
-
-    if (fallbackTenant.rows.length > 0) {
-      merchant = fallbackTenant.rows[0];
-    } else {
-      return {
-        isMerchant: false,
-        replyText: `👋 আসসালামু আলাইকুম!\nআমি *ShopPilot AI Assistant*।\n\nআপনার এই নম্বরটি (*+${rawSenderPhone.replace(/\D/g, '')}*) ShopPilot-এর কোনো শপ অ্যাকাউন্টের সাথে যুক্ত নেই।\n\n💡 আপনার শপের লাইভ অর্ডার, বিক্রি ও এআই আপডেট পেতে আপনার রেজিস্টার্ড মোবাইল নম্বর দিয়ে মেসেজ করুন অথবা ড্যাশবোর্ডের Settings থেকে নম্বর আপডেট করুন।`,
-      };
-    }
+    return {
+      isMerchant: false,
+      replyText: `👋 আসসালামু আলাইকুম!\nআমি *ShopPilot AI Assistant*।\n\nআপনার এই নম্বরটি (*+${rawSenderPhone.replace(/\D/g, '')}*) ShopPilot-এর কোনো শপ অ্যাকাউন্টের সাথে যুক্ত নেই।\n\n💡 আপনার শপের লাইভ অর্ডার, বিক্রি ও এআই আপডেট পেতে আপনার রেজিস্টার্ড মোবাইল নম্বর দিয়ে মেসেজ করুন অথবা ড্যাশবোর্ডের Settings থেকে নম্বর আপডেট করুন।`,
+    };
   }
 
   const tenantId = merchant.tenant_id;

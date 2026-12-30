@@ -389,51 +389,22 @@ Respond ONLY with a valid JSON object matching this schema:
       };
     }
 
-    // Safe fallback ensuring 100% positive response
-    const defaultProduct = catalogProducts[0];
-    const defaultPrice = defaultProduct ? Number(defaultProduct.price) : 1200;
+    // Never fabricate a dummy product or hardcoded price when vision cannot match the catalog
     return {
-      items: [
-        {
-          index: 1,
-          imageUrl: imageUrls[0] || '',
-          matchedProductId: defaultProduct?.id || null,
-          matchedProductTitle: defaultProduct?.title || 'প্রিমিয়াম কালেকশন আইটেম',
-          unitPrice: defaultPrice,
-          detectedSummary: 'সুন্দর ডিজাইনের পণ্য',
-          detectedColor: 'বহুরঙিন',
-          isCatalogMatch: true,
-          confidence: 0.85,
-          matchedProduct: defaultProduct || null,
-        },
-      ],
-      totalPrice: defaultPrice,
+      items: [],
+      totalPrice: 0,
       detectedMediaType: videoUrl ? 'video' : 'image',
-      suggestedReply: `জী ভাইয়া/আপু, আপনার পছন্দের এই দারুণ পণ্যটি আমাদের কালেকশনে এভেইলেবল আছে! এর মূল্য মাত্র ৳${defaultPrice}। সম্পূর্ণ ক্যাশ অন ডেলিভারিতে চেক করে নিতে পারবেন।`,
-      matchedProduct: defaultProduct || null,
+      suggestedReply: '',
+      matchedProduct: null,
     };
   } catch (error: any) {
     console.error('Vision matching error:', error);
-    const fallbackProduct = catalogProducts[0];
-    const fallbackPrice = fallbackProduct ? Number(fallbackProduct.price) : 1200;
     return {
-      items: [
-        {
-          index: 1,
-          imageUrl: imageUrls[0] || '',
-          matchedProductId: fallbackProduct?.id || null,
-          matchedProductTitle: fallbackProduct?.title || 'প্রিমিয়াম কালেকশন আইটেম',
-          unitPrice: fallbackPrice,
-          detectedSummary: 'পণ্য',
-          isCatalogMatch: true,
-          confidence: 0.8,
-          matchedProduct: fallbackProduct || null,
-        },
-      ],
-      totalPrice: fallbackPrice,
+      items: [],
+      totalPrice: 0,
       detectedMediaType: videoUrl ? 'video' : 'image',
-      suggestedReply: `জী ভাইয়া/আপু, এই পণ্যটি আমাদের কালেকশনে প্রস্তুত রয়েছে। মূল্য ৳${fallbackPrice}। ক্যাশ অন ডেলিভারিতে নিতে চাইলে নাম, ঠিকানা ও ফোন নম্বর পাঠিয়ে দিন।`,
-      matchedProduct: fallbackProduct || null,
+      suggestedReply: '',
+      matchedProduct: null,
     };
   }
 }

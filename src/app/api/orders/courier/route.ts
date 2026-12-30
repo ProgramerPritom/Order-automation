@@ -49,48 +49,58 @@ export async function POST(req: NextRequest) {
 
     const order = orderRes.rows[0];
 
-    // 2. Courier Booking Processing (Steadfast or Pathao)
+    // 2. Real Courier Booking Processing (No fake/random tracking codes in production)
     let trackingCode = '';
     let courierDisplayName = '';
 
     if (courier === 'steadfast') {
       courierDisplayName = 'Steadfast Courier';
-      // Generate Steadfast Tracking Consignment Code
-      trackingCode = `ST-${Math.floor(100000 + Math.random() * 900000)}`;
-
-      // Check if tenant has real Steadfast API Key
       const apiKey = process.env.STEADFAST_API_KEY;
       const secretKey = process.env.STEADFAST_SECRET_KEY;
 
-      if (apiKey && secretKey) {
-        try {
-          const sfRes = await fetch('https://portal.steadfast.com.bd/api/v1/create_order', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Api-Key': apiKey,
-              'Secret-Key': secretKey,
-            },
-            body: JSON.stringify({
-              invoice: order.order_number,
-              recipient_name: order.customer_name,
-              recipient_phone: order.customer_phone,
-              recipient_address: order.delivery_address,
-              cod_amount: parseFloat(order.total_amount),
-              note: order.notes || 'Order dispatched via ShopPilot AI',
-            }),
-          });
-          const sfData = await sfRes.json();
-          if (sfData.status === 200 && sfData.consignment?.tracking_code) {
-            trackingCode = sfData.consignment.tracking_code;
-          }
-        } catch (e: any) {
-          console.warn('Steadfast live API call fallback to sandbox booking:', e.message);
+      if (!apiKey || !secretKey) {
+        return NextResponse.json(
+          { error: 'Steadfast API কী (STEADFAST_API_KEY / STEADFAST_SECRET_KEY) কনফিগার করা নেই।' },
+          { status: 400 }
+        );
+      }
+
+      try {
+        const sfRes = await fetch('https://portal.steadfast.com.bd/api/v1/create_order', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Api-Key': apiKey,
+            'Secret-Key': secretKey,
+          },
+          body: JSON.stringify({
+            invoice: order.order_number,
+            recipient_name: order.customer_name,
+            recipient_phone: order.customer_phone,
+            recipient_address: order.delivery_address,
+            cod_amount: parseFloat(order.total_amount),
+            note: order.notes || 'Order dispatched via ShopPilot AI',
+          }),
+        });
+        const sfData = await sfRes.json().catch(() => ({}));
+        if (!sfRes.ok || sfData.status !== 200 || !sfData.consignment?.tracking_code) {
+          return NextResponse.json(
+            { error: sfData?.message || 'Steadfast কুরিয়ার বুকিং ব্যর্থ হয়েছে।' },
+            { status: 502 }
+          );
         }
+        trackingCode = sfData.consignment.tracking_code;
+      } catch (e: any) {
+        return NextResponse.json(
+          { error: e.message || 'Steadfast সার্ভারে সংযোগ করা যায়নি।' },
+          { status: 502 }
+        );
       }
     } else {
-      courierDisplayName = 'Pathao Courier';
-      trackingCode = `PTH-${Math.floor(100000 + Math.random() * 900000)}`;
+      return NextResponse.json(
+        { error: 'Pathao লাইভ API কী এখনো কনফিগার করা নেই। দয়া করে Steadfast ব্যবহার করুন অথবা Pathao API সেটআপ করুন।' },
+        { status: 400 }
+      );
     }
 
     // 3. Update Order in PostgreSQL

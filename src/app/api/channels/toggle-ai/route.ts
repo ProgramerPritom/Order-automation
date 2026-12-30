@@ -38,7 +38,10 @@ export async function GET(req: NextRequest) {
     }
 
     if (!tenantId) {
-      tenantId = '0562b5e9-54d2-4ac2-8cb1-b1ab8fd9daa7'; // Fallback to GrowKins store
+      return NextResponse.json(
+        { error: 'Unauthorized: Please log in or provide a valid secret.' },
+        { status: 401 }
+      );
     }
 
     const isEnable = action === 'on' || action === 'start' || action === 'enable';
