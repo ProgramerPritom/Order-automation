@@ -44,6 +44,7 @@ export async function POST(req: NextRequest) {
     let mediaType = normalizeMediaType(mediaUrl, body.mediaType);
     let postType = normalizePostType(body.postType);
     let existingStudioId: string | null = null;
+    let originalFbPostId: string | null = null;
 
     // 1. Load content from saved studio post if contentPostId provided
     if (contentPostId) {
@@ -56,6 +57,7 @@ export async function POST(req: NextRequest) {
       }
       const row = studioRes.rows[0];
       existingStudioId = row.id;
+      originalFbPostId = row.fb_post_id || null;
       if (!content) content = (row.content || '').trim();
       if (!mediaUrl && row.media_url) mediaUrl = row.media_url;
       mediaType = normalizeMediaType(mediaUrl, body.mediaType || row.media_type);
@@ -63,16 +65,17 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Or load content from existing facebook_posts item for 1-click Re-post
-    if (!content && facebookPostId) {
+    if (facebookPostId) {
       const fbPostRes = await query(
-        `SELECT id, message, media_url FROM facebook_posts WHERE id = $1 AND tenant_id = $2 LIMIT 1;`,
+        `SELECT id, post_id, message, media_url FROM facebook_posts WHERE id = $1 AND tenant_id = $2 LIMIT 1;`,
         [facebookPostId, auth.tenantId]
       );
       if (fbPostRes.rows.length === 0) {
         return NextResponse.json({ error: 'পূর্বের ফেসবুক পোস্টটি খুঁজে পাওয়া যায়নি।' }, { status: 404 });
       }
       const row = fbPostRes.rows[0];
-      content = (row.message || '').trim();
+      originalFbPostId = row.post_id || null;
+      if (!content) content = (row.message || '').trim();
       if (!mediaUrl && row.media_url) mediaUrl = row.media_url;
       mediaType = normalizeMediaType(mediaUrl, body.mediaType);
     }
@@ -113,6 +116,55 @@ export async function POST(req: NextRequest) {
         { error: 'ফেসবুক পেজের অ্যাক্সেস টোকেন পাওয়া যায়নি বা অবৈধ।' },
         { status: 502 }
       );
+    }
+
+    // 3b. When re-posting an existing Facebook post, fetch fresh live attachments from Graph API
+    //     so videos (including videos inside album posts) are re-posted as REAL videos instead of thumbnails!
+    if (originalFbPostId) {
+      try {
+        const attachUrl = `https://graph.facebook.com/v19.0/${encodeURIComponent(originalFbPostId)}?fields=attachments{media_type,type,media,subattachments{media_type,type,media}}&access_token=${encodeURIComponent(accessToken)}`;
+        const attachRes = await fetch(attachUrl);
+        if (attachRes.ok) {
+          const attachData = await attachRes.json().catch(() => ({}));
+          const topAttachments = Array.isArray(attachData?.attachments?.data)
+            ? attachData.attachments.data
+            : [];
+
+          let resolvedVideoSource: string | null = null;
+          let resolvedImageUrl: string | null = null;
+
+          for (const att of topAttachments) {
+            if (att?.media?.source && (att.media_type === 'video' || att.type === 'video_inline' || att.type === 'video')) {
+              resolvedVideoSource = att.media.source;
+              break;
+            }
+            const subs = Array.isArray(att?.subattachments?.data) ? att.subattachments.data : [];
+            for (const sub of subs) {
+              if (sub?.media?.source && (sub.media_type === 'video' || sub.type === 'video' || sub.type === 'video_inline')) {
+                resolvedVideoSource = sub.media.source;
+                break;
+              }
+              if (!resolvedImageUrl && sub?.media?.image?.src && sub.media_type === 'photo') {
+                resolvedImageUrl = sub.media.image.src;
+              }
+            }
+            if (resolvedVideoSource) break;
+            if (!resolvedImageUrl && att?.media?.image?.src) {
+              resolvedImageUrl = att.media.image.src;
+            }
+          }
+
+          if (resolvedVideoSource) {
+            mediaUrl = resolvedVideoSource;
+            mediaType = 'video';
+          } else if (resolvedImageUrl && !mediaUrl) {
+            mediaUrl = resolvedImageUrl;
+            mediaType = 'image';
+          }
+        }
+      } catch (attErr: any) {
+        console.warn('Could not resolve fresh Facebook attachments for repost:', attErr.message);
+      }
     }
 
     // 4. Dispatch to Facebook Graph API (text feed, photo, or video)
