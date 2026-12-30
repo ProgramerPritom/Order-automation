@@ -101,6 +101,7 @@ export default function ContentStudioPage() {
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingOrigin, setEditingOrigin] = useState<'studio' | 'facebook_posts' | null>(null);
+  const [editingFacebookPostId, setEditingFacebookPostId] = useState<string | null>(null);
   const [formTitle, setFormTitle] = useState('');
   const [formContent, setFormContent] = useState('');
   const [formMediaUrl, setFormMediaUrl] = useState('');
@@ -189,6 +190,7 @@ export default function ContentStudioPage() {
   const openNewComposer = (defaultPostType: 'regular' | 'ad' = 'regular') => {
     setEditingId(null);
     setEditingOrigin(null);
+    setEditingFacebookPostId(null);
     setFormTitle('');
     setFormContent('');
     setFormMediaUrl('');
@@ -201,9 +203,10 @@ export default function ContentStudioPage() {
   };
 
   const openEditComposer = (item: ContentItem) => {
-    // If cloning a synced Facebook post, open as a fresh editable draft copy
+    // If cloning a synced Facebook post, open as a fresh editable draft copy while keeping facebookPostId for live video resolution
     setEditingId(item.origin === 'studio' ? item.id : null);
     setEditingOrigin(item.origin);
+    setEditingFacebookPostId(item.origin === 'facebook_posts' ? item.id : null);
     setFormTitle(item.title || '');
     setFormContent(item.content || '');
     setFormMediaUrl(item.media_url || '');
@@ -374,6 +377,7 @@ export default function ContentStudioPage() {
         headers: authHeaders(),
         body: JSON.stringify({
           contentPostId: editingId && editingOrigin === 'studio' ? editingId : undefined,
+          facebookPostId: editingFacebookPostId || undefined,
           title: formTitle.trim() || null,
           content: formContent.trim(),
           mediaUrl: formMediaType === 'text' ? null : formMediaUrl.trim() || null,
